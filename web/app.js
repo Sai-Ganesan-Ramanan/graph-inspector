@@ -6,6 +6,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const state = {
   data: null,        // last successful analysis
+  panel: 'graph',
   view: 'mode',
   tool: 'move',
   layout: 'force',
@@ -15,6 +16,7 @@ const state = {
   heatTime: 0,       // slider position, 0..1
   heatPlaying: false,
   vibrating: false,
+  shake: 0,          // when vibration started
   table: false,
   hover: null,
 };
@@ -39,8 +41,8 @@ const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' 
 /* ---------- colour ---------- */
 
 const palettes = {
-  light: { negative: '#257de0', middle: '#efefef', positive: '#ec4647', ramp: ['#cce3fd', '#6aabf1', '#257de0', '#0e3d7e'], sides: ['#257de0', '#f47230'] },
-  dark: { negative: '#338ced', middle: '#383838', positive: '#eb6263', ramp: ['#0e3d7e', '#1b64be', '#519ced', '#cce3fd'], sides: ['#338ced', '#e76624'] },
+  light: { negative: '#257de0', middle: '#e4e4e7', positive: '#ec4647', ramp: ['#cce3fd', '#6aabf1', '#257de0', '#0e3d7e'], sides: ['#257de0', '#f47230'] },
+  dark: { negative: '#338ced', middle: '#414146', positive: '#eb6263', ramp: ['#0e3d7e', '#1b64be', '#519ced', '#cce3fd'], sides: ['#338ced', '#e76624'] },
 };
 const theme = () => document.documentElement.dataset.theme;
 const palette = () => palettes[theme()];
@@ -58,9 +60,16 @@ function sequential(t) {
   const x = Math.min(0.9999, Math.max(0, t)) * (ramp.length - 1);
   return mix(ramp[Math.floor(x)], ramp[Math.floor(x) + 1], x % 1);
 }
-const css = (c) => `rgb(${c.join(',')})`;
+const css = (c, alpha = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${alpha})`;
+const blend = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const inkOn = (c) => (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 150 ? '#0b0b0b' : '#ffffff');
-const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** Theme colours, read from the stylesheet once per theme change. */
+let ui = {};
+function readTheme() {
+  const style = getComputedStyle(document.documentElement);
+  for (const name of ['surface', 'ink', 'ink-2', 'ink-3', 'grid', 'bar', 'twin', 'edge', 'wash']) ui[name] = style.getPropertyValue(`--${name}`).trim();
+  ui.edgeRgb = rgb(ui.edge);
+}
 
 /* ---------- analysis requests ---------- */
 
@@ -124,6 +133,7 @@ function accept(data) {
   const old = new Map(nodes.map((n) => [n.label, n]));
   const sourceLabel = nodes[state.source]?.label;
   state.data = data;
+  buildMatrices();
   const n = data.nodes.length;
   state.mode = Math.min(Math.max(state.mode, 0), Math.max(0, n - 1));
   if (n > 1 && old.size < 2) state.mode = 1;
@@ -154,7 +164,10 @@ function accept(data) {
   }
   placed = [];
   nodes.forEach((node) => delete node.fresh);
-  if (restart) view.userMoved = false;
+  if (restart) {
+    view.userMoved = false;
+    frames[0].scroll.scrollTo(0, 0);
+  }
   heat = 1;
   if (state.layout === 'spectral') glideTo(seed);
   else if (calm.matches) settle();
@@ -265,20 +278,23 @@ function appearance(now) {
   if (state.view === 'cut') {
     const sides = palette().sides;
     const side = cutSides();
-    return side.map((s) => ({ value: s, colour: rgb(sides[s]), size: 1 }));
+    return side.map((s) => ({ value: s, colour: rgb(sides[s]), size: 1, glow: 0.45 }));
   }
   if (state.view === 'centrality') {
-    return data.centrality.map((c) => ({ value: c, colour: sequential(c), size: 0.65 + 0.75 * c }));
+    return data.centrality.map((c) => ({ value: c, colour: sequential(c), size: 0.65 + 0.75 * c, glow: c }));
   }
   if (state.view === 'heat') {
     const values = heatValues();
     const top = Math.max(1e-12, ...values);
-    return Array.from(values, (v) => ({ value: v, colour: sequential(v / top), size: 0.75 + 0.5 * (v / top) }));
+    return Array.from(values, (v) => ({ value: v, colour: sequential(v / top), size: 0.75 + 0.5 * (v / top), glow: v / top }));
   }
   const vector = system().vectors[state.mode] || [];
   const top = Math.max(1e-12, ...vector.map(Math.abs));
-  const swing = state.vibrating ? Math.cos(now * vibrationSpeed()) : 1;
-  return vector.map((v) => ({ value: v, colour: diverging((v / top) * swing), size: 0.7 + 0.6 * Math.abs((v / top) * swing) }));
+  const swing = state.vibrating ? Math.cos((now - state.shake) * vibrationSpeed()) : 1;
+  return vector.map((v) => {
+    const t = (v / top) * swing;
+    return { value: v, colour: diverging(t), size: 0.7 + 0.6 * Math.abs(t), glow: Math.abs(t) };
+  });
 }
 function vibrationSpeed() {
   const { values } = system();
@@ -304,7 +320,7 @@ function fitted() {
     top = Math.min(top, n.y); bottom = Math.max(bottom, n.y);
   }
   const narrow = view.width < 620;
-  const pad = { x: 44, top: narrow ? 126 : 68, bottom: 96 };
+  const pad = { x: narrow ? 34 : 76, top: narrow ? 130 : 78, bottom: state.view === 'heat' ? 146 : 104 };
   const w = Math.max(60, view.width - 2 * pad.x), h = Math.max(60, view.height - pad.top - pad.bottom);
   const scale = Math.min(1.8, w / Math.max(1, right - left), h / Math.max(1, bottom - top));
   return {
@@ -313,35 +329,77 @@ function fitted() {
     y: pad.top + h / 2 - ((top + bottom) / 2) * scale,
   };
 }
-const baseRadius = () => Math.max(4, Math.min(13, 15 - Math.log2(nodes.length + 1) * 1.05)) * Math.min(1.25, Math.max(0.5, view.scale ** 0.5));
+const baseRadius = () => Math.max(4, Math.min(14, 16 - Math.log2(nodes.length + 1) * 1.1)) * Math.min(1.25, Math.max(0.5, view.scale ** 0.5));
 
-function draw(now) {
+/** Moves what is drawn a little closer to what should be drawn. */
+function approach(now, rate) {
+  const look = appearance(now);
+  nodes.forEach((node, i) => {
+    const { colour, size, glow } = look[i];
+    // New nodes start at size zero and grow into place.
+    node.shown ||= { colour, size: 0, glow: 0 };
+    node.shown.colour = blend(node.shown.colour, colour, rate);
+    node.shown.size += (size - node.shown.size) * rate;
+    node.shown.glow += (glow - node.shown.glow) * rate;
+  });
+  const target = state.hover?.node !== undefined && !dragging ? 1 : 0;
+  if (target) focus.node = nodes[state.hover.node];
+  focus.amount += (target - focus.amount) * rate;
+}
+const focus = { node: null, amount: 0 };  // fades everything not next to the hovered node
+
+function drawBackdrop() {
+  let gap = 26 * view.scale;
+  while (gap < 20) gap *= 2;
+  while (gap > 44) gap /= 2;
+  pen.fillStyle = ui.grid;
+  for (let x = ((view.x % gap) + gap) % gap; x < view.width; x += gap) {
+    for (let y = ((view.y % gap) + gap) % gap; y < view.height; y += gap) pen.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+  }
+}
+
+function draw() {
   const { data } = state;
   const ratio = devicePixelRatio || 1;
   pen.setTransform(ratio, 0, 0, ratio, 0, 0);
   pen.clearRect(0, 0, view.width, view.height);
   if (!data) return;
-  const look = appearance(now);
+  drawBackdrop();
   const points = nodes.map(toScreen);
   const radius = baseRadius();
-  const surface = token('--surface'), ink = token('--ink'), edgeColour = token('--edge');
+  const dark = theme() === 'dark';
   const side = state.view === 'cut' ? cutSides() : null;
   const heaviest = data.weighted ? Math.max(...data.edges.map((e) => e[2])) : 1;
+  const focused = focus.amount > 0.01 ? nodes.indexOf(focus.node) : -1;
+  const near = new Set([focused]);
+  if (focused >= 0) for (const [u, v] of data.edges) { if (u === focused) near.add(v); if (v === focused) near.add(u); }
+  const faded = 1 - 0.78 * focus.amount;
 
+  // Edges blend between their nodes' colours, so a mode reads as one continuous field.
+  const smooth = data.edges.length <= 1600;
   data.edges.forEach(([u, v, w], i) => {
+    const a = points[u], b = points[v];
     const crossing = side && side[u] !== side[v];
     const hovered = state.hover?.edge === i;
-    pen.strokeStyle = crossing || hovered ? ink : edgeColour;
-    const thickness = data.weighted ? 0.8 + 3.2 * Math.sqrt(w / heaviest) : 1.3;
-    pen.lineWidth = hovered ? thickness + 2 : crossing ? Math.max(2, thickness) : thickness;
+    const from = blend(ui.edgeRgb, nodes[u].shown.colour, 0.62), to = blend(ui.edgeRgb, nodes[v].shown.colour, 0.62);
+    if (crossing || hovered) pen.strokeStyle = ui.ink;
+    else if (smooth) {
+      pen.strokeStyle = pen.createLinearGradient(a.x, a.y, b.x, b.y);
+      pen.strokeStyle.addColorStop(0, css(from));
+      pen.strokeStyle.addColorStop(1, css(to));
+    } else pen.strokeStyle = css(blend(from, to, 0.5));
+    const thickness = data.weighted ? 0.8 + 3.2 * Math.sqrt(w / heaviest) : nodes.length > 200 ? 1 : 1.5;
+    pen.lineWidth = hovered ? thickness + 2 : crossing ? Math.max(2.2, thickness) : thickness;
+    pen.globalAlpha = focused < 0 || u === focused || v === focused ? 1 : faded;
     pen.beginPath();
-    pen.moveTo(points[u].x, points[u].y);
-    pen.lineTo(points[v].x, points[v].y);
+    pen.moveTo(a.x, a.y);
+    pen.lineTo(b.x, b.y);
     pen.stroke();
   });
+  pen.globalAlpha = 1;
   if (dragging?.connect) {
     const from = toScreen(dragging.connect);
-    pen.strokeStyle = ink;
+    pen.strokeStyle = ui.ink;
     pen.lineWidth = 2;
     pen.beginPath();
     pen.moveTo(from.x, from.y);
@@ -349,49 +407,73 @@ function draw(now) {
     pen.stroke();
   }
 
+  if (dark && nodes.length <= 250) {
+    pen.globalCompositeOperation = 'lighter';
+    nodes.forEach(({ shown }, i) => {
+      if (shown.glow < 0.08) return;
+      const p = points[i], reach = radius * shown.size * 3.4;
+      const halo = pen.createRadialGradient(p.x, p.y, radius * shown.size * 0.6, p.x, p.y, reach);
+      halo.addColorStop(0, css(shown.colour, 0.34 * shown.glow * (near.has(i) || focused < 0 ? 1 : faded)));
+      halo.addColorStop(1, css(shown.colour, 0));
+      pen.fillStyle = halo;
+      pen.beginPath();
+      pen.arc(p.x, p.y, reach, 0, 7);
+      pen.fill();
+    });
+    pen.globalCompositeOperation = 'source-over';
+  }
+
   const labelled = nodes.length <= 90;
   pen.textAlign = 'center';
   pen.textBaseline = 'middle';
-  look.forEach(({ colour, size }, i) => {
+  nodes.forEach(({ shown, label }, i) => {
     const p = points[i];
-    const r = Math.max(4, radius * size);
+    const { colour } = shown;
+    const r = Math.max(shown.size < 0.4 ? 0 : 4, radius * shown.size);
     pen.beginPath();
     pen.arc(p.x, p.y, r + 2, 0, 7);
-    pen.fillStyle = surface;
+    pen.fillStyle = ui.surface;
     pen.fill();
+    pen.globalAlpha = focused < 0 || near.has(i) ? 1 : faded;
     pen.beginPath();
     pen.arc(p.x, p.y, r, 0, 7);
     pen.fillStyle = css(colour);
     pen.fill();
     pen.lineWidth = 1;
-    pen.strokeStyle = theme() === 'dark' ? 'rgba(255,255,255,.28)' : 'rgba(11,11,11,.25)';
+    pen.strokeStyle = dark ? 'rgba(255,255,255,.22)' : 'rgba(11,11,11,.2)';
     pen.stroke();
     if (state.hover?.node === i || (state.view === 'heat' && state.source === i)) {
       pen.beginPath();
-      pen.arc(p.x, p.y, r + 3.5, 0, 7);
+      pen.arc(p.x, p.y, r + 4, 0, 7);
       pen.lineWidth = 2;
-      pen.strokeStyle = ink;
+      pen.strokeStyle = ui.ink;
       pen.stroke();
     }
-    if (!labelled) return;
-    const label = nodes[i].label;
-    const font = Math.min(12, r * 1.05);
-    if (label.length <= 2) {
-      if (font < 7) return;
-      pen.font = `600 ${font}px system-ui, "Segoe UI", sans-serif`;
-      pen.fillStyle = inkOn(colour);
-      pen.fillText(label, p.x, p.y + 0.5);
-    } else if (nodes.length <= 45) {
-      pen.font = '12px system-ui, "Segoe UI", sans-serif';
-      pen.lineWidth = 3;
-      pen.strokeStyle = surface;
-      const short = label.length > 16 ? `${label.slice(0, 15)}…` : label;
-      pen.strokeText(short, p.x, p.y + r + 10);
-      pen.fillStyle = ink;
-      pen.fillText(short, p.x, p.y + r + 10);
+    if (labelled) {
+      const font = Math.min(12.5, r * 1.02);
+      if (label.length <= 2) {
+        if (font >= 7) {
+          pen.font = `600 ${font}px "Segoe UI Variable Text", system-ui, sans-serif`;
+          pen.fillStyle = inkOn(colour);
+          pen.fillText(label, p.x, p.y + 0.5);
+        }
+      } else if (nodes.length <= 45) {
+        pen.font = '500 12px "Segoe UI Variable Text", system-ui, sans-serif';
+        pen.lineWidth = 3;
+        pen.strokeStyle = ui.surface;
+        const short = label.length > 16 ? `${label.slice(0, 15)}…` : label;
+        pen.strokeText(short, p.x, p.y + r + 11);
+        pen.fillStyle = ui.ink;
+        pen.fillText(short, p.x, p.y + r + 11);
+      }
     }
+    pen.globalAlpha = 1;
   });
 }
+
+// Frames are only drawn while something is changing, so an idle window costs nothing.
+let awake = 0;
+function wake(ms = 900) { awake = Math.max(awake, performance.now() + ms); }
 
 let last = 0;
 function frame(now) {
@@ -400,9 +482,12 @@ function frame(now) {
   const elapsed = Math.min(50, passed);
   last = now;
   if (!state.data) return;
+  const moving = glide || (state.layout === 'force' && heat > 0) || dragging;
+  if (moving) wake();
+  else if (!state.vibrating && !state.heatPlaying && now > awake) return;
   if (glide) {
-    const t = Math.min(1, (now - glide.start) / 550);
-    const ease = 1 - (1 - t) ** 3;
+    const t = Math.min(1, (now - glide.start) / 650);
+    const ease = 1 - (1 - t) ** 4;
     nodes.forEach((n, i) => {
       n.x = glide.from[i].x + (glide.target[i].x - glide.from[i].x) * ease;
       n.y = glide.from[i].y + (glide.target[i].y - glide.from[i].y) * ease;
@@ -414,7 +499,7 @@ function frame(now) {
   }
   if (state.heatPlaying) {
     state.heatTime = Math.min(1, state.heatTime + elapsed / 7000);
-    if (state.heatTime === 1) state.heatPlaying = false;
+    if (state.heatTime === 1) { state.heatPlaying = false; wake(); }
     showHeat();
   }
   if (!view.userMoved && !dragging) {
@@ -423,7 +508,10 @@ function frame(now) {
     view.fresh = false;
     for (const key of ['scale', 'x', 'y']) view[key] += (goal[key] - view[key]) * rate;
   }
-  draw(now);
+  const rate = calm.matches ? 1 : 1 - Math.exp(-passed / (state.vibrating || state.heatPlaying ? 24 : 85));
+  approach(now, rate);
+  draw();
+  drawSpectrum(rate);
 }
 
 /* ---------- editing ---------- */
@@ -509,6 +597,7 @@ canvas.addEventListener('pointermove', (e) => {
     }
   }
   state.hover = state.data ? hit(p) : null;
+  wake();
   showTooltip(p);
 });
 function release(e) {
@@ -534,7 +623,7 @@ function release(e) {
 }
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
-canvas.addEventListener('pointerleave', () => { state.hover = null; $('tooltip').hidden = true; });
+canvas.addEventListener('pointerleave', () => { state.hover = null; wake(); $('tooltip').hidden = true; });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const p = pointer(e);
@@ -543,6 +632,7 @@ canvas.addEventListener('wheel', (e) => {
   view.y = p.y - (p.y - view.y) * factor;
   view.scale *= factor;
   view.userMoved = true;
+  wake();
 }, { passive: false });
 
 function showTooltip(p) {
@@ -644,65 +734,91 @@ function niceTicks(low, high, count) {
   return ticks;
 }
 
-const plotArea = { left: 44, right: 8, top: 10, bottom: 22 };
+const plotArea = { left: 46, right: 10, top: 10, bottom: 24 };
+const plot = $('plot');
+const plotCanvas = plot.querySelector('canvas');
+const plotTip = plot.querySelector('.tooltip');
+const chart = { heights: [], low: 0, high: 1, width: 0, height: 0 };  // what is on screen, easing towards the data
 let hoverMode = null;
 
 function showSpectrum() {
-  const plot = $('plot');
   const n = nodes.length;
-  const width = plot.clientWidth, height = plot.clientHeight;
   $('mode-name').textContent = n ? `Mode ${state.mode + 1}: λ = ${fmt(system().values[state.mode])}` : '';
   $('previous').disabled = !n || state.mode === 0;
   $('next').disabled = !n || state.mode === n - 1;
   $('vibrate').disabled = !n;
-  if (!n) { plot.innerHTML = ''; return; }
-  plot.setAttribute('aria-valuemin', 1);
-  plot.setAttribute('aria-valuemax', n);
-  plot.setAttribute('aria-valuenow', state.mode + 1);
-  plot.setAttribute('aria-valuetext', `Mode ${state.mode + 1} of ${n}, eigenvalue ${fmt(system().values[state.mode])}`);
-  if (state.table || !width) return;
+  if (n) {
+    plot.setAttribute('aria-valuemin', 1);
+    plot.setAttribute('aria-valuemax', n);
+    plot.setAttribute('aria-valuenow', state.mode + 1);
+    plot.setAttribute('aria-valuetext', `Mode ${state.mode + 1} of ${n}, eigenvalue ${fmt(system().values[state.mode])}`);
+  }
+  plotTip.hidden = !n || hoverMode === null || hoverMode >= n;
+  if (!plotTip.hidden) {
+    plotTip.innerHTML = `<b>λ = ${fmt(system().values[hoverMode], 6)}</b>Mode ${hoverMode + 1} of ${n}`;
+    const x = plotArea.left + ((chart.width - plotArea.left - plotArea.right) / n) * (hoverMode + 0.5);
+    plotTip.style.left = `${x + 14 + plotTip.offsetWidth > chart.width ? x - plotTip.offsetWidth - 12 : x + 12}px`;
+    plotTip.style.top = '4px';
+  }
+  wake();
+}
 
+function drawSpectrum(rate) {
+  const n = nodes.length;
+  const { width, height } = chart;
+  const p = plotCanvas.getContext('2d');
+  const ratio = devicePixelRatio || 1;
+  p.setTransform(ratio, 0, 0, ratio, 0, 0);
+  p.clearRect(0, 0, width, height);
+  if (!n || state.table || !width) return;
   const { values } = system();
-  let low = Math.min(0, values[0]), high = Math.max(0, values[n - 1]);
-  if (high - low < 1e-12) high = 1;
+  const low = Math.min(0, values[0]);
+  const high = values[n - 1] - low < 1e-12 ? 1 : Math.max(0, values[n - 1]);
+  if (chart.heights.length !== n) Object.assign(chart, { heights: values.map(() => 0), low, high });
+  chart.low += (low - chart.low) * rate;
+  chart.high += (high - chart.high) * rate;
+  values.forEach((v, k) => { chart.heights[k] += (v - chart.heights[k]) * rate; });
+
   const inner = { w: width - plotArea.left - plotArea.right, h: height - plotArea.top - plotArea.bottom };
-  const y = (v) => plotArea.top + ((high - v) / (high - low)) * inner.h;
+  const y = (v) => plotArea.top + ((chart.high - v) / (chart.high - chart.low)) * inner.h;
   const slot = inner.w / n;
   const bar = Math.min(24, Math.max(1, slot - (slot > 5 ? 2 : slot > 2.5 ? 1 : 0)));
-  const same = new Set(twins());
-  const parts = [];
+  p.font = '11px "Segoe UI Variable Text", system-ui, sans-serif';
+  p.textBaseline = 'middle';
+  p.textAlign = 'right';
   for (const t of niceTicks(low, high, 4)) {
-    const at = y(t).toFixed(1);
-    parts.push(`<line x1="${plotArea.left}" x2="${width - plotArea.right}" y1="${at}" y2="${at}" stroke="var(${t === 0 ? '--axis' : '--grid'})"/>`,
-      `<text x="${plotArea.left - 8}" y="${at}" dy=".35em" text-anchor="end">${fmt(t, 3)}</text>`);
+    const at = Math.round(y(t));
+    if (at < 0 || at > height - plotArea.bottom + 2) continue;
+    p.fillStyle = t === 0 ? ui['ink-3'] : ui.grid;
+    p.fillRect(plotArea.left, at, inner.w, 1);
+    p.fillStyle = ui['ink-2'];
+    p.fillText(fmt(t, 3), plotArea.left - 9, at);
   }
-  values.forEach((v, k) => {
+  const same = new Set(twins());
+  const base = y(0);
+  chart.heights.forEach((v, k) => {
     const x = plotArea.left + slot * (k + 0.5);
     const on = k === state.mode;
-    const fill = on ? 'var(--accent)' : same.has(k) ? 'var(--twin)' : k === hoverMode ? 'var(--ink-2)' : 'var(--bar)';
-    if (k === hoverMode || on) {
-      const w = Math.max(slot, 3);
-      parts.push(`<rect x="${x - w / 2}" y="${plotArea.top}" width="${w}" height="${inner.h}" fill="var(--wash)"/>`);
+    if (on || k === hoverMode) {
+      p.fillStyle = ui.wash;
+      p.beginPath();
+      p.roundRect(x - Math.max(slot, 4) / 2, plotArea.top, Math.max(slot, 4), inner.h, 5);
+      p.fill();
     }
     const w = on ? Math.max(3, bar) : bar;
-    const from = y(0), size = Math.max(2, Math.abs(y(v) - from)), up = v >= 0 ? -1 : 1;
+    const size = Math.max(2, Math.abs(y(v) - base));
     const r = Math.min(4, w / 2, size);
-    const left = x - w / 2, tip = from + up * size;
-    parts.push(`<path fill="${fill}" d="M${left} ${from}V${tip - up * r}Q${left} ${tip} ${left + r} ${tip}H${left + w - r}Q${left + w} ${tip} ${left + w} ${tip - up * r}V${from}Z"/>`);
+    p.fillStyle = on ? ui.ink : k === hoverMode ? ui['ink-2'] : same.has(k) ? ui.twin : ui.bar;
+    p.beginPath();
+    if (v >= 0) p.roundRect(x - w / 2, base - size, w, size, [r, r, 0, 0]);
+    else p.roundRect(x - w / 2, base, w, size, [0, 0, r, r]);
+    p.fill();
   });
+  p.textAlign = 'center';
   const every = [1, 2, 5, 10, 20, 50, 100].find((m) => m * slot >= 30) || 200;
   for (let k = 0; k < n; k += k === 0 && every > 1 ? every - 1 : every) {
-    parts.push(`<text x="${plotArea.left + slot * (k + 0.5)}" y="${height - 6}" text-anchor="middle">${k + 1}</text>`);
-  }
-  plot.innerHTML = `<svg aria-hidden="true">${parts.join('')}</svg>`;
-  if (hoverMode !== null && hoverMode < n) {
-    const tip = document.createElement('div');
-    tip.className = 'tooltip';
-    tip.innerHTML = `<b>λ = ${fmt(values[hoverMode], 6)}</b>Mode ${hoverMode + 1} of ${n}`;
-    plot.append(tip);
-    const x = plotArea.left + slot * (hoverMode + 0.5);
-    tip.style.left = `${x + 14 + tip.offsetWidth > width ? x - tip.offsetWidth - 12 : x + 12}px`;
-    tip.style.top = '4px';
+    p.fillStyle = k === state.mode ? ui.ink : ui['ink-2'];
+    p.fillText(k + 1, plotArea.left + slot * (k + 0.5), height - 9);
   }
 }
 function modeAt(e) {
@@ -718,7 +834,7 @@ function selectMode(k) {
 }
 
 function showTables() {
-  $('plot').hidden = state.table;
+  plot.hidden = state.table;
   $('tables').hidden = !state.table;
   $('table-toggle').setAttribute('aria-pressed', state.table);
   if (!state.table || !state.data) return;
@@ -735,7 +851,174 @@ function showTables() {
   [...$('tables').children].forEach((d, i) => { d.scrollTop = scroll[i] || 0; });
 }
 
+/* ---------- matrices ---------- */
+
+let entries = { D: [], A: [], L: [] };  // row-major values
+let rowLabels = [];                     // node names in natural order: 1, 2, 10, a, b
+let pointed = null;                     // [row, column] under the pointer
+const cellSize = { w: 24, h: 25, head: 30, least: 24 };
+const frames = [...document.querySelectorAll('[data-matrix]')].map((figure) => ({
+  name: figure.dataset.matrix,
+  scroll: figure.querySelector('.scroll'),
+  space: figure.querySelector('.scroll > div'),
+  canvas: figure.querySelector('canvas'),
+}));
+
+function buildMatrices() {
+  const { nodes: names, edges, degree } = state.data;
+  const n = names.length;
+  const D = new Float64Array(n * n), A = new Float64Array(n * n);
+  const natural = new Intl.Collator('en', { numeric: true });
+  const order = names.map((_, i) => i).sort((a, b) => natural.compare(names[a], names[b]));
+  const row = [];
+  order.forEach((node, i) => { row[node] = i; });
+  rowLabels = order.map((node) => names[node]);
+  degree.forEach((d, i) => { D[row[i] * n + row[i]] = d; });
+  for (const [u, v, w] of edges) A[row[u] * n + row[v]] = A[row[v] * n + row[u]] = w;
+  entries = { D, A, L: D.map((d, k) => d - A[k]) };
+  const longest = Math.max(1, ...degree.map((d) => fmt(d).length), ...edges.map((e) => fmt(-e[2]).length));
+  const widest = Math.max(1, ...names.map((name) => name.length));
+  cellSize.least = Math.max(20, longest * 7.5 + 6);
+  cellSize.head = Math.max(28, Math.min(72, widest * 7 + 14));
+  pointed = null;
+}
+
+function showMatrices() {
+  const on = state.panel === 'matrices' && nodes.length > 0;
+  $('matrices').hidden = !on;
+  if (!on) return;
+  const n = nodes.length;
+  const ratio = devicePixelRatio || 1;
+  const { surface, ink, grid } = ui;
+  const faint = ui['ink-2'];
+  // Small matrices grow to fill the panel; large ones keep readable cells and scroll.
+  const figure = frames[0].scroll.parentElement;
+  const room = matchMedia('(max-width: 760px)').matches ? 300 : figure.clientHeight - 42;
+  cellSize.w = Math.max(cellSize.least, Math.min(48, Math.floor((figure.clientWidth - cellSize.head) / n)));
+  cellSize.h = Math.max(25, Math.min(38, Math.round(cellSize.w * 1.25), Math.floor(room / (n + 1))));
+  const { w, h, head } = cellSize;
+  for (const { name, scroll, space, canvas: sheet } of frames) {
+    const values = entries[name];
+    space.style.width = `${head + n * w}px`;
+    space.style.height = `${h + n * h}px`;
+    const width = Math.min(scroll.clientWidth, head + n * w), height = Math.min(scroll.clientHeight, h + n * h);
+    sheet.width = Math.round(width * ratio);
+    sheet.height = Math.round(height * ratio);
+    sheet.style.width = `${width}px`;
+    sheet.style.height = `${height}px`;
+    const p = sheet.getContext('2d');
+    p.scale(ratio, ratio);
+    p.fillStyle = surface;
+    p.fillRect(0, 0, width, height);
+    p.textAlign = 'center';
+    p.textBaseline = 'middle';
+    p.font = '12.5px system-ui, "Segoe UI", sans-serif';
+    const left = scroll.scrollLeft, top = scroll.scrollTop;
+    let peak = 0;
+    for (const x of values) peak = Math.max(peak, Math.abs(x));
+    // Only the cells in view are drawn, so large matrices stay fast.
+    const rows = [Math.floor(top / h), Math.min(n, Math.ceil((top + height - h) / h))];
+    const columns = [Math.floor(left / w), Math.min(n, Math.ceil((left + width - head) / w))];
+    for (let i = rows[0]; i < rows[1]; i++) {
+      for (let j = columns[0]; j < columns[1]; j++) {
+        const x = head + j * w - left, y = h + i * h - top;
+        const value = values[i * n + j];
+        if (value) {
+          const t = value / peak;
+          const colour = diverging(Math.sign(t) * (0.2 + 0.5 * Math.abs(t)));
+          p.fillStyle = css(colour);
+          p.beginPath();
+          p.roundRect(x + 1, y + 1, w - 2, h - 2, 5);
+          p.fill();
+          p.fillStyle = inkOn(colour);
+        } else p.fillStyle = ui['ink-3'];
+        p.fillText(fmt(value), x + w / 2, y + h / 2);
+        if (pointed && pointed[0] === i && pointed[1] === j) {
+          p.strokeStyle = ink;
+          p.lineWidth = 2;
+          p.beginPath();
+          p.roundRect(x + 2, y + 2, w - 4, h - 4, 4);
+          p.stroke();
+        }
+      }
+    }
+    // Headings go on top so that rows and columns slide beneath them.
+    p.fillStyle = surface;
+    p.fillRect(0, 0, width, h);
+    p.fillRect(0, 0, head, height);
+    const heading = (label, room, x, y, strong) => {
+      p.font = `${strong ? 700 : 400} 12px system-ui, "Segoe UI", sans-serif`;
+      p.fillStyle = strong ? ink : faint;
+      const fits = Math.max(2, Math.floor(room / 7));
+      p.fillText(label.length > fits ? `${label.slice(0, fits - 1)}…` : label, x, y);
+    };
+    for (let j = columns[0]; j < columns[1]; j++) heading(rowLabels[j], w, head + (j + 0.5) * w - left, h / 2, pointed?.[1] === j);
+    for (let i = rows[0]; i < rows[1]; i++) heading(rowLabels[i], head - 6, head / 2, h + (i + 0.5) * h - top, pointed?.[0] === i);
+    p.fillStyle = surface;
+    p.fillRect(0, 0, head, h);
+    p.fillStyle = grid;
+    p.fillRect(head - 1, 0, 1, height);
+    p.fillRect(0, h - 1, width, 1);
+  }
+  const k = pointed && pointed[0] * n + pointed[1];
+  $('cell').textContent = pointed
+    ? `Row ${rowLabels[pointed[0]]}, column ${rowLabels[pointed[1]]}: ${fmt(entries.D[k])} − ${fmt(entries.A[k])} = ${fmt(entries.L[k])}`
+    : 'D holds each node’s degree, A holds the edge weights, and L is their difference.';
+}
+
+for (const { scroll, canvas: sheet } of frames) {
+  // The three matrices scroll together, so the same cells stay side by side.
+  scroll.addEventListener('scroll', () => {
+    for (const other of frames) {
+      if (other.scroll.scrollLeft !== scroll.scrollLeft) other.scroll.scrollLeft = scroll.scrollLeft;
+      if (other.scroll.scrollTop !== scroll.scrollTop) other.scroll.scrollTop = scroll.scrollTop;
+    }
+    showMatrices();
+  });
+  scroll.addEventListener('pointermove', (e) => {
+    const box = sheet.getBoundingClientRect();
+    const x = e.clientX - box.left - cellSize.head, y = e.clientY - box.top - cellSize.h;
+    const j = Math.floor((x + scroll.scrollLeft) / cellSize.w), i = Math.floor((y + scroll.scrollTop) / cellSize.h);
+    const next = x >= 0 && y >= 0 && i < nodes.length && j < nodes.length ? [i, j] : null;
+    if (String(next) === String(pointed)) return;
+    pointed = next;
+    showMatrices();
+  });
+  scroll.addEventListener('pointerleave', () => { pointed = null; showMatrices(); });
+}
+$('matrices').addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-copy]');
+  if (!button) return;
+  const n = nodes.length, values = entries[button.dataset.copy];
+  const text = Array.from({ length: n }, (_, i) => Array.from(values.subarray(i * n, i * n + n)).join('\t')).join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = 'Copied';
+  } catch {
+    button.textContent = 'Copy failed';
+  }
+  setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+});
+
 /* ---------- findings ---------- */
+
+/** The first few eigenvalues of each matrix, in the order they are usually numbered. */
+function firstEigenvalues(d) {
+  const n = d.nodes.length;
+  const series = [
+    ['laplacian', 'Laplacian L', 'smallest first', 'λ'],
+    ['normalized', 'Normalized Laplacian', 'smallest first', 'ν'],
+    ['adjacency', 'Adjacency A', 'largest first', 'μ'],
+  ];
+  return '<h3>First eigenvalues</h3>' + series.map(([matrix, name, order, symbol]) => {
+    const buttons = Array.from({ length: Math.min(5, n) }, (_, i) => {
+      const k = matrix === 'adjacency' ? n - 1 - i : i;
+      const on = state.view === 'mode' && state.matrix === matrix && state.mode === k;
+      return `<button data-pick="${matrix}" data-mode="${k}" aria-pressed="${on}"><small>${symbol}<sub>${i + 1}</sub></small>${fmt(d.spectra[matrix].values[k], 4)}</button>`;
+    });
+    return `<div class="series">${name} <span>${order}</span></div><div class="eigenvalues">${buttons.join('')}</div>`;
+  }).join('');
+}
 
 function headline(d) {
   const n = d.nodes.length;
@@ -754,12 +1037,28 @@ function boundsPlot(d) {
   const a = x(d.cheegerLower), b = x(d.cheegerUpper), c = x(d.cut.conductance);
   const anchor = (v) => (v < 40 ? 'start' : v > 240 ? 'end' : 'middle');
   return `<div class="bounds"><svg viewBox="0 0 280 62" role="img" aria-label="Conductance ${fmt(d.cut.conductance, 3)}; the best possible value is at least ${fmt(d.cheegerLower, 3)}">
-    <line x1="6" x2="274" y1="32" y2="32" stroke="var(--axis)"/>
-    <rect x="${a}" y="28" width="${Math.max(4, b - a)}" height="8" rx="4" fill="var(--twin)"/>
-    <circle cx="${c}" cy="32" r="6" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>
+    <line x1="6" x2="274" y1="32" y2="32" stroke="var(--line)"/>
+    <rect x="${a}" y="28" width="${Math.max(4, b - a)}" height="8" rx="4" fill="var(--bar)"/>
+    <circle cx="${c}" cy="32" r="6" fill="var(--ink)" stroke="var(--surface)" stroke-width="2"/>
     <text x="${c}" y="16" text-anchor="${anchor(c)}">Cut found: ${fmt(d.cut.conductance, 3)}</text>
     <text x="6" y="56">0</text><text x="274" y="56" text-anchor="end">${fmt(top, 3)}</text></svg>
     <p>Lower means easier to split. The best possible cut must lie in the band, by Cheeger’s inequality: ${fmt(d.cheegerLower, 3)} to ${fmt(d.cheegerUpper, 3)}.</p></div>`;
+}
+
+/** Rolls the headline number from its previous value to the new one. */
+let counted = 0;
+function countTo(element, value) {
+  const from = counted;
+  counted = value;
+  if (from === value || calm.matches) return;
+  const start = performance.now();
+  const tick = (now) => {
+    if (!element.isConnected) return;
+    const t = Math.min(1, Math.max(0, (now - start) / 500));
+    element.textContent = t === 1 ? fmt(value) : fmt(from + (value - from) * (1 - (1 - t) ** 3), 4);
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  tick(start);
 }
 
 function showFindings() {
@@ -777,6 +1076,7 @@ function showFindings() {
     parts.push(`<div class="hero"><div class="value">${fmt(d.algebraicConnectivity)}</div><div class="label">Algebraic connectivity</div>
       <p>The second Laplacian eigenvalue. Zero means disconnected; higher means harder to pull apart.</p></div>`);
   }
+  parts.push(firstEigenvalues(d));
   if (d.cut) parts.push('<h3>Conductance of the spectral cut</h3>', boundsPlot(d));
   parts.push('<h3>Shape</h3>',
     row('Pieces', d.components, 'The number of zero eigenvalues of the Laplacian equals the number of connected pieces.'),
@@ -799,16 +1099,25 @@ function showFindings() {
     row('Largest error', fmt(d.residual), 'The worst mismatch between Av and λv over every eigenpair, relative to the size of the matrix.'));
   box.innerHTML = parts.join('');
   box.scrollTop = top;
+  const hero = box.querySelector('.hero .value');
+  if (hero) countTo(hero, d.algebraicConnectivity);
 }
 
 /* ---------- controls ---------- */
 
 function showSegments() {
-  for (const id of ['view', 'tool', 'layout', 'matrix']) {
+  for (const id of ['panel', 'view', 'tool', 'layout', 'matrix']) {
     for (const button of $(id).children) {
       const on = button.dataset.value === state[id];
       button.setAttribute('aria-checked', on);
       button.tabIndex = on ? 0 : -1;
+      if (!on) continue;
+      // The highlight slides between options; see .segments::before.
+      const { style } = $(id);
+      style.setProperty('--x', `${button.offsetLeft}px`);
+      style.setProperty('--y', `${button.offsetTop}px`);
+      style.setProperty('--w', `${button.offsetWidth}px`);
+      style.setProperty('--h', `${button.offsetHeight}px`);
     }
   }
   const d = state.data;
@@ -827,9 +1136,11 @@ function refresh() {
   showSpectrum();
   showTables();
   showFindings();
+  showMatrices();
 }
 
 const changes = {
+  panel(value) { state.panel = value; },
   view(value) {
     state.view = value;
     if (value === 'heat') { state.heatTime = 0; state.heatPlaying = !calm.matches; }
@@ -902,7 +1213,6 @@ addEventListener('dragover', (e) => { e.preventDefault(); editor.classList.add('
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) editor.classList.remove('over'); });
 addEventListener('drop', (e) => { e.preventDefault(); editor.classList.remove('over'); readFile(e.dataTransfer.files[0]); });
 
-const plot = $('plot');
 plot.addEventListener('click', (e) => selectMode(modeAt(e)));
 plot.addEventListener('pointermove', (e) => {
   const k = nodes.length ? modeAt(e) : null;
@@ -915,9 +1225,17 @@ plot.addEventListener('keydown', (e) => {
   e.preventDefault();
   selectMode(to);
 });
+$('findings').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-pick]');
+  if (!button) return;
+  const { pick, mode } = button.dataset;
+  state.matrix = pick;
+  selectMode(Number(mode));
+  $('findings').querySelector(`[data-pick="${pick}"][data-mode="${mode}"]`).focus();
+});
 $('previous').addEventListener('click', () => selectMode(state.mode - 1));
 $('next').addEventListener('click', () => selectMode(state.mode + 1));
-$('vibrate').addEventListener('click', () => { state.view = 'mode'; state.vibrating = !state.vibrating; refresh(); });
+$('vibrate').addEventListener('click', () => { state.view = 'mode'; state.vibrating = !state.vibrating; state.shake = performance.now(); refresh(); });
 $('table-toggle').addEventListener('click', () => { state.table = !state.table; showTables(); if (state.data) showSpectrum(); });
 $('heat-play').addEventListener('click', () => {
   if (!state.heatPlaying && state.heatTime === 1) state.heatTime = 0;
@@ -925,7 +1243,14 @@ $('heat-play').addEventListener('click', () => {
   showHeat();
 });
 $('heat-time').addEventListener('input', (e) => { state.heatPlaying = false; state.heatTime = e.target.value / 1000; showHeat(); });
-$('fit').addEventListener('click', () => { view.userMoved = false; });
+$('fit').addEventListener('click', () => { view.userMoved = false; wake(); });
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('textarea, input, select')) return;
+  const key = e.key.toLowerCase();
+  const tool = { v: 'move', a: 'add', e: 'erase' }[key];
+  if (tool) { state.tool = tool; showSegments(); }
+  if (key === 'f') $('fit').click();
+});
 $('empty-add').addEventListener('click', () => { state.tool = 'add'; showSegments(); addNode({ x: 0, y: 0 }); });
 $('empty-example').addEventListener('click', () => loadExample('karate'));
 
@@ -941,16 +1266,16 @@ $('save-image').addEventListener('click', () => {
   copy.width = canvas.width;
   copy.height = canvas.height;
   const ink = copy.getContext('2d');
-  ink.fillStyle = token('--surface');
+  ink.fillStyle = ui.surface;
   ink.fillRect(0, 0, copy.width, copy.height);
   ink.drawImage(canvas, 0, 0);
   copy.toBlob((blob) => download('graph.png', blob));
 });
 $('save-json').addEventListener('click', () => state.data && download('graph-analysis.json', new Blob([JSON.stringify(state.data)], { type: 'application/json' })));
 
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
 function setTheme(value) {
   document.documentElement.dataset.theme = value;
+  readTheme();
   refresh();
 }
 $('theme').addEventListener('click', () => {
@@ -958,7 +1283,6 @@ $('theme').addEventListener('click', () => {
   localStorage.setItem('theme', next);
   setTheme(next);
 });
-systemDark.addEventListener('change', () => { if (!localStorage.getItem('theme')) setTheme(systemDark.matches ? 'dark' : 'light'); });
 
 new ResizeObserver(() => {
   const box = canvas.getBoundingClientRect();
@@ -968,10 +1292,20 @@ new ResizeObserver(() => {
   view.height = box.height;
   canvas.width = Math.round(box.width * ratio);
   canvas.height = Math.round(box.height * ratio);
+  showSegments();
+  wake();
 }).observe(canvas);
-new ResizeObserver(() => state.data && showSpectrum()).observe(plot);
+new ResizeObserver(() => {
+  const ratio = devicePixelRatio || 1;
+  chart.width = plot.clientWidth;
+  chart.height = plot.clientHeight;
+  plotCanvas.width = Math.round(chart.width * ratio);
+  plotCanvas.height = Math.round(chart.height * ratio);
+  if (state.data) showSpectrum();
+}).observe(plot);
+new ResizeObserver(() => state.data && showMatrices()).observe($('matrices'));
 
-setTheme(localStorage.getItem('theme') || (systemDark.matches ? 'dark' : 'light'));
+setTheme(localStorage.getItem('theme') || 'dark');
 showSegments();
 requestAnimationFrame(frame);
 $('example').value = 'karate';

@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #endif
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -94,6 +95,15 @@ std::string show_log(const std::optional<double>& log10) {
     return *log10 < 15 ? show(std::pow(10.0, *log10)) : "10^" + show(*log10);
 }
 
+/// Up to six eigenvalues, from the smallest or from the largest.
+std::string first_values(const std::vector<double>& values, bool largest) {
+    std::string out;
+    for (std::size_t i = 0; i < std::min<std::size_t>(6, values.size()); ++i) {
+        out += (i ? "  " : "") + show(values[largest ? values.size() - 1 - i : i]);
+    }
+    return out;
+}
+
 int report(const std::string& path, bool json) {
     std::string text;
     if (path == "-") {
@@ -121,6 +131,10 @@ int report(const std::string& path, bool json) {
     row("diameter (hops)", a.diameter ? std::to_string(*a.diameter) : "undefined");
     row("triangles", show(a.triangles));
     row("spanning trees", show_log(a.log10_spanning_trees));
+    std::puts("First eigenvalues");
+    row("Laplacian, smallest", first_values(a.laplacian.values, false));
+    row("normalized, smallest", first_values(a.normalized.values, false));
+    row("adjacency, largest", first_values(a.adjacency.values, true));
     std::puts("Connectivity");
     row("algebraic connectivity", show(a.algebraic_connectivity));
     row("Cheeger bounds", show(a.cheeger_lower) + " to " + show(a.cheeger_upper));
