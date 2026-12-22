@@ -119,18 +119,7 @@ Write $\lambda_i$, $\nu_i$ and $\mu_i$ for the eigenvalues of $L$, $N$ and $A$. 
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A[Edge list] --> B[Parser]
-    B --> C[L, normalized L, A]
-    C --> D[Householder<br>reduction]
-    D --> E[Implicit QL]
-    E --> F[Graph properties]
-    F --> G[Browser interface]
-    F --> H[Command line report]
-    G & H ~~~ I[" "]
-    style I fill:none,stroke:none
-```
+![An edge list is parsed into the matrices L, N and A. Householder reduction and implicit QL find the eigenvalues, which feed the browser view and the command line report.](docs/pipeline.svg)
 
 **The eigensolver is written from scratch** in [`src/eigen.cpp`](src/eigen.cpp). Householder
 reflections reduce each symmetric matrix to tridiagonal form, and the implicitly shifted QL
