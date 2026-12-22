@@ -128,6 +128,8 @@ flowchart LR
     E --> F[Graph properties]
     F --> G[Browser interface]
     F --> H[Command line report]
+    G & H ~~~ I[" "]
+    style I fill:none,stroke:none
 ```
 
 **The eigensolver is written from scratch** in [`src/eigen.cpp`](src/eigen.cpp). Householder
