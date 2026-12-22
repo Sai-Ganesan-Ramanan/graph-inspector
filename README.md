@@ -96,10 +96,11 @@ Weights must be positive. The browser takes up to 500 nodes and the command line
 ## The maths
 
 With adjacency matrix $A$ and degree matrix $D$, the program diagonalises three matrices:
+the Laplacian $L$, the normalized Laplacian $N$ and $A$ itself.
 
-$$L = D - A \qquad \mathcal{L} = D^{-1/2} L D^{-1/2} \qquad A$$
+$$L = D - A \qquad N = D^{-1/2} L D^{-1/2} \qquad A$$
 
-Write $\lambda_i$, $\nu_i$ and $\mu_i$ for their eigenvalues. Then:
+Write $\lambda_i$, $\nu_i$ and $\mu_i$ for the eigenvalues of $L$, $N$ and $A$. Then:
 
 | What you see | Where it comes from |
 |---|---|

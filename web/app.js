@@ -320,7 +320,8 @@ function fitted() {
     top = Math.min(top, n.y); bottom = Math.max(bottom, n.y);
   }
   const narrow = view.width < 620;
-  const pad = { x: narrow ? 34 : 76, top: narrow ? 130 : 78, bottom: state.view === 'heat' ? 146 : 104 };
+  const clear = matchMedia('(max-width: 380px)').matches ? 178 : narrow ? 130 : 78;  // clears the controls
+  const pad = { x: narrow ? 34 : 76, top: clear, bottom: state.view === 'heat' ? 146 : 104 };
   const w = Math.max(60, view.width - 2 * pad.x), h = Math.max(60, view.height - pad.top - pad.bottom);
   const scale = Math.min(1.8, w / Math.max(1, right - left), h / Math.max(1, bottom - top));
   return {
@@ -893,7 +894,7 @@ function showMatrices() {
   const faint = ui['ink-2'];
   // Small matrices grow to fill the panel; large ones keep readable cells and scroll.
   const figure = frames[0].scroll.parentElement;
-  const room = matchMedia('(max-width: 760px)').matches ? 300 : figure.clientHeight - 42;
+  const room = matchMedia('(max-width: 900px)').matches ? 300 : figure.clientHeight - 42;
   cellSize.w = Math.max(cellSize.least, Math.min(48, Math.floor((figure.clientWidth - cellSize.head) / n)));
   cellSize.h = Math.max(25, Math.min(38, Math.round(cellSize.w * 1.25), Math.floor(room / (n + 1))));
   const { w, h, head } = cellSize;
